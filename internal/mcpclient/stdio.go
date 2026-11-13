@@ -16,6 +16,7 @@ import (
 )
 
 type StdioOptions struct {
+	CallTimeout     time.Duration
 	Command         string
 	Args            []string
 	Env             []string
@@ -37,6 +38,7 @@ type stdioResult struct {
 }
 
 type StdioClient struct {
+	callTimeout     time.Duration
 	cmd             *exec.Cmd
 	stdin           io.WriteCloser
 	protocolVersion string
@@ -67,6 +69,9 @@ func NewStdio(ctx context.Context, opts StdioOptions) (*StdioClient, error) {
 	if opts.ClientVersion == "" {
 		opts.ClientVersion = "dev"
 	}
+	if opts.CallTimeout == 0 {
+		opts.CallTimeout = 60 * time.Second
+	}
 	cmd := exec.CommandContext(ctx, opts.Command, opts.Args...)
 	cmd.Env = stdioEnvironment(opts)
 	stdin, err := cmd.StdinPipe()
@@ -88,7 +93,8 @@ func NewStdio(ctx context.Context, opts StdioOptions) (*StdioClient, error) {
 		return nil, fmt.Errorf("start MCP stdio command %q: %w", opts.Command, err)
 	}
 	client := &StdioClient{
-		cmd: cmd, stdin: stdin, protocolVersion: opts.ProtocolVersion,
+		callTimeout: opts.CallTimeout,
+		cmd:         cmd, stdin: stdin, protocolVersion: opts.ProtocolVersion,
 		clientName: opts.ClientName, clientVersion: opts.ClientVersion,
 		pending: make(map[int64]chan stdioResult), waitCh: make(chan error, 1),
 	}
@@ -198,7 +204,15 @@ func (c *StdioClient) call(ctx context.Context, method string, params any, out a
 		c.removePending(id)
 		return err
 	}
+	timer := time.NewTimer(c.callTimeout)
+	defer timer.Stop()
 	select {
+	case <-timer.C:
+		c.removePending(id)
+		if c.cmd != nil && c.cmd.Process != nil {
+			_ = c.cmd.Process.Kill()
+		}
+		return fmt.Errorf("MCP %s timed out after %s", method, c.callTimeout)
 	case <-ctx.Done():
 		c.removePending(id)
 		return ctx.Err()
