@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -123,6 +124,31 @@ func TestStdioClientIgnoresLateCanceledResponse(t *testing.T) {
 	text, err := client.CallToolText(fastCtx, "fast", nil)
 	require.NoError(t, err)
 	require.Equal(t, "ok", text)
+}
+
+func TestStdioClientTimesOutCall(t *testing.T) {
+	t.Setenv("GO_WANT_MCP_STDIO_HELPER", "1")
+	client, err := NewStdio(context.Background(), StdioOptions{
+		Command:     os.Args[0],
+		Args:        []string{"-test.run=TestMCPStdioHelperProcess"},
+		Env:         []string{"GO_WANT_MCP_STDIO_HELPER=1"},
+		CallTimeout: 50 * time.Millisecond,
+	})
+	require.NoError(t, err)
+	defer func() {
+		var exitErr *exec.ExitError
+		require.ErrorAs(t, client.Close(), &exitErr)
+		require.False(t, exitErr.Success())
+	}()
+	require.NoError(t, client.Initialize(context.Background()))
+
+	started := time.Now()
+	_, err = client.CallToolText(context.Background(), "slow", nil)
+	elapsed := time.Since(started)
+	require.EqualError(t, err, "MCP tools/call timed out after 50ms")
+	require.NotErrorIs(t, err, context.DeadlineExceeded)
+	require.NotErrorIs(t, err, context.Canceled)
+	require.Less(t, elapsed, 70*time.Millisecond)
 }
 
 func TestStdioClientUsesMinimalEnvironment(t *testing.T) {
